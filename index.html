@@ -782,6 +782,8 @@ const IC = {
                    stroke="${LEAD}" stroke-width="1.8" stroke-linejoin="round"/>
                   <path d="M20.5 15.5 q2.3 3.2 0 4.6 q-2.3 -1.4 0 -4.6" fill="rgba(126,180,220,.8)"
                    stroke="${LEAD}" stroke-width="1.3"/>`),
+  free:     icon(`<path d="M3 18 C6 8, 9 8, 12 14 S18 22, 22 8" fill="none"
+                   stroke="${LEAD}" stroke-width="2.4" stroke-linecap="round"/>`),
   label:    icon(`<path d="M6 21 L13 5 L20 21 M8.8 15.5 h8.4" fill="none"
                    stroke="${LEAD}" stroke-width="2.2" stroke-linecap="round"
                    stroke-linejoin="round"/>`),
@@ -798,6 +800,9 @@ const SHAPE_TOOL_LIST = [
   ["pentagon", "Pentagon"],
   ["hexagon",  "Hexagon"],
 ];
+let freeSmooth = 1.5;              // freehand smoothing strength (RDP eps)
+const freeRaw = new Map();         // path id -> raw sampled points (session)
+
 const LABEL_SIZES = { s: 18, m: 28, l: 44 };   // small / medium / large px
 let lastLabelSize = "m";
 
@@ -806,11 +811,13 @@ const LINE_TOOL_LIST = [
   ["guide",    "Guideline"],
   ["curve",    "Curve"],
   ["gcurve",   "Guide curve"],
+  ["free",     "Freehand"],
 ];
 
 const HINTS = {
   select:   "Select (S) — only the active layer is grabbable · drag on empty paper for marquee select · Shift-click adds to selection · drag body to move · square handles skew a vertex (Shift = 15° edge snap) · corner dots resize (Shift keeps aspect ratio) · top knob rotates (Shift = 15\u00b0 steps) · Delete removes",
   bucket:   "Paint fill — click any segment to flood it up to the lead lines, even where several shapes bound it · white paint erases",
+  free:     "Freehand — press and drag to sketch a free-form line · adjust the Freehand smoothing slider right after drawing to reshape it live · it becomes a normal piece like anything else",
   label:    "Text label — click the paper to place a note (small/medium/large) · double-click a label to edit it · handy for notating line lengths",
   slice:    "Slice (X) — click a lead line to erase the span between its nearest crossings with other pieces",
   ellipse:  "Ellipse — click on the paper to place one, then pull its 8 handles to reshape it",
@@ -909,6 +916,11 @@ function buildToolbar() {
       <input type="range" id="thickness" min="1" max="40" value="${thickness}">
       <output id="thickness-out">${thickness}px</output>
     </div>
+    <div class="panel-label">Freehand smoothing</div>
+    <div class="slider-wrap">
+      <input type="range" id="smooth" min="0" max="10" step="0.5" value="1.5">
+      <output id="smooth-out">1.5</output>
+    </div>
     <div class="panel-label">Grid size</div>
     <div class="slider-wrap">
       <input type="range" id="grid" min="8" max="96" value="${gridSize}">
@@ -1001,6 +1013,37 @@ function buildToolbar() {
     <input type="file" id="file-open" accept=".json,application/json" hidden>
     <input type="file" id="file-import" accept=".json,application/json" hidden>
   `);
+
+  const smoothEl = document.getElementById("smooth");
+  const resmoothTarget = () => {
+    const sole = soleSelected();
+    return sole && sole.kind === "path" && !sole.locked &&
+           freeRaw.has(sole.id) ? sole : null;
+  };
+  smoothEl.addEventListener("input", e => {
+    freeSmooth = +e.target.value;
+    document.getElementById("smooth-out").textContent =
+      freeSmooth.toFixed(1).replace(/\.0$/, "");
+    const t = resmoothTarget();
+    if (t) {                                 // re-shape the fresh stroke live
+      const raw = freeRaw.get(t.id);
+      t.points = freeSmooth <= 0
+        ? raw.map(q => [...q])
+        : rdpSimplify(raw, freeSmooth).map(q => [...q]);
+      render();
+    }
+  });
+  smoothEl.addEventListener("change", () => {
+    if (resmoothTarget()) {
+      commit(`Smooth freehand (${freeSmooth})`);
+      statusEl.textContent =
+        `Freehand smoothing ${freeSmooth} applied to the selected stroke`;
+    } else {
+      statusEl.textContent =
+        `Freehand smoothing set to ${freeSmooth} for the next stroke` +
+        (soleSelected() ? "" : " — draw, then adjust while it's selected to reshape it live");
+    }
+  });
 
   const slider = document.getElementById("thickness");
   slider.addEventListener("input", e => {
@@ -1788,6 +1831,14 @@ function render() {
     html += frameChrome(bboxOfGroup(selection));
   }
 
+  // freehand stroke preview while sketching
+  if (drag && drag.mode === "freehand" && drag.pts.length > 1) {
+    const d = "M " + drag.pts.map(q => q.join(" ")).join(" L ");
+    html += `<path d="${d}" fill="none" stroke="${LEAD}"
+      stroke-width="${thickness}" stroke-linecap="round"
+      stroke-linejoin="round" style="pointer-events:none"/>`;
+  }
+
   // marquee rubber-band while drag-selecting
   if (drag && drag.mode === "marquee") {
     const [mx0, my0] = drag.start, [mx1, my1] = drag.cur;
@@ -1908,6 +1959,13 @@ stage.addEventListener("pointerdown", evt => {
   // placing a closed shape
   if (["ellipse", "triangle", "rect", "pentagon", "hexagon"].includes(tool)) {
     placeShape(tool, gx, gy);
+    return;
+  }
+
+  // freehand tool: sample the pointer into a path
+  if (tool === "free") {
+    drag = { mode: "freehand", pts: [[x, y]] };   // raw, unsnapped
+    stage.setPointerCapture(evt.pointerId);
     return;
   }
 
@@ -2144,6 +2202,12 @@ stage.addEventListener("pointermove", evt => {
       pts[1][1] = (pts[0][1] + pts[2][1]) / 2;
     }
     render();
+  } else if (drag.mode === "freehand") {
+    const last = drag.pts[drag.pts.length - 1];
+    if (Math.hypot(x - last[0], y - last[1]) > 2) {   // light decimation
+      drag.pts.push([x, y]);
+      render();
+    }
   } else if (drag.mode === "marquee") {
     drag.cur = [x, y];
     render();
@@ -2240,6 +2304,24 @@ stage.addEventListener("pointerup", () => {
       committed = isGuidePiece(drag.piece)
         ? (drag.piece.kind === "curve" ? "Draw guide curve" : "Draw guideline")
         : `Draw ${drag.piece.kind}`;
+    }
+  } else if (drag.mode === "freehand") {
+    const simplified = freeSmooth <= 0
+      ? drag.pts.map(q => [...q])
+      : rdpSimplify(drag.pts, freeSmooth);
+    if (simplified.length >= 2 &&
+        Math.hypot(simplified[simplified.length - 1][0] - simplified[0][0],
+                   simplified[simplified.length - 1][1] - simplified[0][1]) +
+        simplified.length > 8) {
+      const piece = { kind: "path", id: nextId++, layer: activeLayerId,
+                      fill: "", points: simplified };
+      freeRaw.set(piece.id, drag.pts.map(q => [...q]));   // keep the raw
+      pieces.push(piece);                                 // stroke for live
+      selection = [piece];                                // re-smoothing
+      setTool("select");
+      committed = "Draw freehand";
+    } else {
+      statusEl.textContent = "Freehand stroke too short — press and drag to sketch";
     }
   } else if (drag.mode === "marquee") {
     const [mx0, my0] = drag.start, [mx1, my1] = drag.cur;
