@@ -338,6 +338,12 @@
     cursor: default;
     background: none;
   }
+  /* three-across rows (rotate / mirror): slimmer side padding, so the row
+     still fits when the toolbar's scrollbar takes up room */
+  .btnrow.three .tool {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
 
   /* ---------- canvas size inputs ---------- */
   #canvas-size {
@@ -582,11 +588,20 @@
 /* ============================== constants ============================== */
 
 const LEAD = "#26221c";
+// line work for the toolbar icons: the button's own text colour, which reads
+// on the dark bench where LEAD all but disappears, and follows the button's
+// active / disabled states
+const ICON_INK = "currentColor";
 const AMBER = "#c9781f";
 const GUIDE = "rgba(70, 120, 210, .65)";   // guideline blue, translucent
 const GUIDE_WIDTH = 1.5;
 const GUIDE_DASH = "6 5";
 const HANDLE_R = 5.5;
+const MAX_VERTEX_HANDLES = 24;   // pieces with more points get no vertex handles
+const LOCK_R = 9;                // padlock chip radius
+// how far a padlock's centre must be from a handle's centre for the two not
+// to touch (a square handle reaches HANDLE_R * sqrt(2) at its corners)
+const LOCK_CLEAR = LOCK_R + HANDLE_R * Math.SQRT2 + 2;
 const HIT_DIST = 8;        // how close a click must be to a line to count
 const DEFAULT_RADIUS = 70;
 const GLASS = [
@@ -612,6 +627,7 @@ let paletteIdx = 0;
 //            | {mode:'scale', anchor, start, members, moved}
 //            | {mode:'rotate', center, startAngle, members, moved}
 //            | {mode:'marquee', start, cur, additive}
+//            | {mode:'lock', piece, start, client, dragged}  (press on a padlock)
 // members: [{p, pts}] — the unlocked selection with pre-drag point copies
 let drag = null;
 
@@ -752,45 +768,49 @@ const layersList = document.getElementById("layers-list");
 
 /* ============================ tool icons =============================== */
 /* Tiny stained-glass swatches: each icon is a miniature of what the tool
-   makes, drawn with the same lead-line + glass-fill treatment as the app. */
+   makes, drawn with the same lead-line + glass-fill treatment as the app —
+   except that the lines use ICON_INK, since LEAD vanishes on the dark bench. */
 
 function icon(inner) {
   return `<svg width="26" height="26" viewBox="0 0 26 26">${inner}</svg>`;
 }
+// the two guide icons use the guideline blue as it looks on the paper — GUIDE
+// itself is translucent, so over the dark bench it sinks to a murky navy
+const ICON_GUIDE = opaqueFill(GUIDE);
 const IC = {
   select:   icon(`<path d="M8 4 L8 19 L12 15.4 L14.6 21 L17 19.9 L14.4 14.4 L19.4 14 Z"
-                   fill="rgba(230,205,110,.55)" stroke="${LEAD}" stroke-width="1.6" stroke-linejoin="round"/>`),
+                   fill="rgba(230,205,110,.55)" stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>`),
   ellipse:  icon(`<ellipse cx="13" cy="13" rx="9.5" ry="7" fill="rgba(126,180,220,.55)"
-                   stroke="${LEAD}" stroke-width="1.8"/>`),
+                   stroke="${ICON_INK}" stroke-width="1.8"/>`),
   triangle: icon(`<path d="M13 4.5 L22 21 L4 21 Z" fill="rgba(228,178,96,.55)"
-                   stroke="${LEAD}" stroke-width="1.8" stroke-linejoin="round"/>`),
+                   stroke="${ICON_INK}" stroke-width="1.8" stroke-linejoin="round"/>`),
   rect:     icon(`<rect x="4" y="7" width="18" height="12" fill="rgba(148,190,120,.55)"
-                   stroke="${LEAD}" stroke-width="1.8"/>`),
+                   stroke="${ICON_INK}" stroke-width="1.8"/>`),
   pentagon: icon(`<path d="M13 3.5 L22.2 10.4 L18.7 21.4 L7.3 21.4 L3.8 10.4 Z"
-                   fill="rgba(190,140,185,.55)" stroke="${LEAD}" stroke-width="1.8" stroke-linejoin="round"/>`),
+                   fill="rgba(190,140,185,.55)" stroke="${ICON_INK}" stroke-width="1.8" stroke-linejoin="round"/>`),
   hexagon:  icon(`<path d="M13 3.2 L21.6 8.1 L21.6 17.9 L13 22.8 L4.4 17.9 L4.4 8.1 Z"
-                   fill="rgba(220,130,115,.55)" stroke="${LEAD}" stroke-width="1.8" stroke-linejoin="round"/>`),
-  line:     icon(`<line x1="5" y1="21" x2="21" y2="5" stroke="${LEAD}"
+                   fill="rgba(220,130,115,.55)" stroke="${ICON_INK}" stroke-width="1.8" stroke-linejoin="round"/>`),
+  line:     icon(`<line x1="5" y1="21" x2="21" y2="5" stroke="${ICON_INK}"
                    stroke-width="2.4" stroke-linecap="round"/>`),
-  guide:    icon(`<line x1="5" y1="21" x2="21" y2="5" stroke="${GUIDE}"
+  guide:    icon(`<line x1="5" y1="21" x2="21" y2="5" stroke="${ICON_GUIDE}"
                    stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 3.5"/>`),
-  gcurve:   icon(`<path d="M4 20 Q13 2 22 20" fill="none" stroke="${GUIDE}"
+  gcurve:   icon(`<path d="M4 20 Q13 2 22 20" fill="none" stroke="${ICON_GUIDE}"
                    stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 3.5"/>`),
-  curve:    icon(`<path d="M4 20 Q13 2 22 20" fill="none" stroke="${LEAD}"
+  curve:    icon(`<path d="M4 20 Q13 2 22 20" fill="none" stroke="${ICON_INK}"
                    stroke-width="2.4" stroke-linecap="round"/>`),
   bucket:   icon(`<path d="M12.5 4.5 L20 12 L12 20 L4.5 12.5 Z" fill="rgba(126,180,220,.55)"
-                   stroke="${LEAD}" stroke-width="1.8" stroke-linejoin="round"/>
+                   stroke="${ICON_INK}" stroke-width="1.8" stroke-linejoin="round"/>
                   <path d="M20.5 15.5 q2.3 3.2 0 4.6 q-2.3 -1.4 0 -4.6" fill="rgba(126,180,220,.8)"
-                   stroke="${LEAD}" stroke-width="1.3"/>`),
+                   stroke="${ICON_INK}" stroke-width="1.3"/>`),
   free:     icon(`<path d="M3 18 C6 8, 9 8, 12 14 S18 22, 22 8" fill="none"
-                   stroke="${LEAD}" stroke-width="2.4" stroke-linecap="round"/>`),
+                   stroke="${ICON_INK}" stroke-width="2.4" stroke-linecap="round"/>`),
   label:    icon(`<path d="M6 21 L13 5 L20 21 M8.8 15.5 h8.4" fill="none"
-                   stroke="${LEAD}" stroke-width="2.2" stroke-linecap="round"
+                   stroke="${ICON_INK}" stroke-width="2.2" stroke-linecap="round"
                    stroke-linejoin="round"/>`),
-  slice:    icon(`<path d="M8.8 16.4 L20 4.5 M17.2 16.4 L6 4.5" stroke="${LEAD}"
+  slice:    icon(`<path d="M8.8 16.4 L20 4.5 M17.2 16.4 L6 4.5" stroke="${ICON_INK}"
                    stroke-width="1.9" stroke-linecap="round"/>
-                  <circle cx="7" cy="19" r="2.7" fill="none" stroke="${LEAD}" stroke-width="1.8"/>
-                  <circle cx="19" cy="19" r="2.7" fill="none" stroke="${LEAD}" stroke-width="1.8"/>`),
+                  <circle cx="7" cy="19" r="2.7" fill="none" stroke="${ICON_INK}" stroke-width="1.8"/>
+                  <circle cx="19" cy="19" r="2.7" fill="none" stroke="${ICON_INK}" stroke-width="1.8"/>`),
 };
 
 const SHAPE_TOOL_LIST = [
@@ -840,25 +860,50 @@ function buildToolbar() {
     <div class="btnrow">
       <button class="tool" id="btn-undo" title="Undo (Ctrl+Z)">
         ${icon(`<path d="M10 6 L5 11 L10 16 M5 11 H16 a5 5 0 0 1 0 10 h-3"
-          fill="none" stroke="${LEAD}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`)}
+          fill="none" stroke="${ICON_INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`)}
       </button>
       <button class="tool" id="btn-redo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)">
         ${icon(`<path d="M16 6 L21 11 L16 16 M21 11 H10 a5 5 0 0 0 0 10 h3"
-          fill="none" stroke="${LEAD}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`)}
+          fill="none" stroke="${ICON_INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`)}
       </button>
     </div>
     <div class="btnrow">
       <button class="tool" id="btn-copy" title="Copy selection (Ctrl+C)">
         ${icon(`<rect x="8.5" y="8.5" width="12" height="12" rx="1.5" fill="rgba(126,180,220,.55)"
-          stroke="${LEAD}" stroke-width="1.8"/>
+          stroke="${ICON_INK}" stroke-width="1.8"/>
           <path d="M5.5 15.5 v-9 a1.5 1.5 0 0 1 1.5-1.5 h9" fill="none"
-          stroke="${LEAD}" stroke-width="1.8" stroke-linecap="round"/>`)}
+          stroke="${ICON_INK}" stroke-width="1.8" stroke-linecap="round"/>`)}
       </button>
       <button class="tool" id="btn-paste" title="Paste (Ctrl+V)">
         ${icon(`<rect x="6" y="5.5" width="14" height="16" rx="1.5" fill="rgba(228,178,96,.55)"
-          stroke="${LEAD}" stroke-width="1.8"/>
+          stroke="${ICON_INK}" stroke-width="1.8"/>
           <rect x="10" y="3.5" width="6" height="4" rx="1" fill="#fff"
-          stroke="${LEAD}" stroke-width="1.6"/>`)}
+          stroke="${ICON_INK}" stroke-width="1.6"/>`)}
+      </button>
+    </div>
+    <div class="btnrow three">
+      <button class="tool" id="btn-rot90"
+        title="Rotate selection 90° clockwise (Shift-click: counter-clockwise)">
+        ${icon(`<rect x="3.5" y="11.5" width="11" height="11" rx="1" fill="rgba(126,180,220,.55)"
+          stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M9 5.5 A11.5 11.5 0 0 1 20.5 17 M17.2 14 L20.5 17.6 L23.8 14" fill="none"
+          stroke="${ICON_INK}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`)}
+      </button>
+      <button class="tool" id="btn-mirror-x"
+        title="Mirror on the x-axis — flip the selection left ↔ right">
+        ${icon(`<path d="M13 3 V23" stroke="${ICON_INK}" stroke-width="1.4" stroke-dasharray="2.5 2.5"/>
+          <path d="M10 6 V20 H3 Z" fill="rgba(228,178,96,.55)"
+          stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M16 6 V20 H23 Z" fill="none"
+          stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>`)}
+      </button>
+      <button class="tool" id="btn-mirror-y"
+        title="Mirror on the y-axis — flip the selection top ↔ bottom">
+        ${icon(`<path d="M3 13 H23" stroke="${ICON_INK}" stroke-width="1.4" stroke-dasharray="2.5 2.5"/>
+          <path d="M6 10 H20 V3 Z" fill="rgba(148,190,120,.55)"
+          stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M6 16 H20 V23 Z" fill="none"
+          stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>`)}
       </button>
     </div>
     <hr class="rule">
@@ -867,6 +912,14 @@ function buildToolbar() {
   document.getElementById("btn-redo").addEventListener("click", redo);
   document.getElementById("btn-copy").addEventListener("click", copySelected);
   document.getElementById("btn-paste").addEventListener("click", pasteClipboard);
+  // rotate / mirror the selection — Shift-click the rotate button to turn
+  // the other way
+  document.getElementById("btn-rot90").addEventListener("click",
+    evt => transformSelection(evt.shiftKey ? "ccw" : "cw"));
+  document.getElementById("btn-mirror-x").addEventListener("click",
+    () => transformSelection("mx"));
+  document.getElementById("btn-mirror-y").addEventListener("click",
+    () => transformSelection("my"));
 
   bar.insertAdjacentHTML("beforeend", `<div class="panel-label">Tools</div>`);
 
@@ -927,9 +980,9 @@ function buildToolbar() {
       <output id="grid-out">${gridSize}px</output>
     </div>
     <button class="tool" id="btn-snap" title="Snap moves, drawing, and transforms to the grid">
-      ${icon(`<path d="M4 9 H22 M4 17 H22 M9 4 V22 M17 4 V22" stroke="${LEAD}"
+      ${icon(`<path d="M4 9 H22 M4 17 H22 M9 4 V22 M17 4 V22" stroke="${ICON_INK}"
         stroke-width="1.4" opacity=".55"/>
-        <circle cx="9" cy="9" r="3.2" fill="rgba(228,178,96,.75)" stroke="${LEAD}" stroke-width="1.6"/>`)}
+        <circle cx="9" cy="9" r="3.2" fill="rgba(228,178,96,.75)" stroke="${ICON_INK}" stroke-width="1.6"/>`)}
       <span>Snap to grid</span>
     </button>
     <div class="panel-label">Canvas size</div>
@@ -940,19 +993,19 @@ function buildToolbar() {
     </div>
     <div class="btnrow">
       <button class="tool" id="btn-paper-portrait" title="Paper, portrait: 1700 \u00d7 2200">
-        ${icon(`<rect x="8" y="4" width="10" height="18" rx="1" fill="none" stroke="${LEAD}" stroke-width="1.8"/>`)}
+        ${icon(`<rect x="8" y="4" width="10" height="18" rx="1" fill="none" stroke="${ICON_INK}" stroke-width="1.8"/>`)}
       </button>
       <button class="tool" id="btn-paper-landscape" title="Paper, landscape: 2200 \u00d7 1700">
-        ${icon(`<rect x="4" y="8" width="18" height="10" rx="1" fill="none" stroke="${LEAD}" stroke-width="1.8"/>`)}
+        ${icon(`<rect x="4" y="8" width="18" height="10" rx="1" fill="none" stroke="${ICON_INK}" stroke-width="1.8"/>`)}
       </button>
     </div>
     <hr class="rule">
     <div class="panel-label">Image</div>
     <button class="tool" id="btn-add-image" title="Add an image as its own layer">
-      ${icon(`<rect x="4" y="4" width="18" height="18" rx="2" fill="none" stroke="${LEAD}" stroke-width="1.8"/>
-        <circle cx="9.5" cy="9.5" r="2" fill="rgba(126,180,220,.7)" stroke="${LEAD}" stroke-width="1.2"/>
-        <path d="M5 19 L11 13 L15 17 L18 14 L21 17" fill="none" stroke="${LEAD}" stroke-width="1.6" stroke-linejoin="round"/>
-        <path d="M17 8 v-5 M14.5 5.5 L17 3 L19.5 5.5" fill="none" stroke="${LEAD}" stroke-width="1.6" stroke-linecap="round"/>`)}
+      ${icon(`<rect x="4" y="4" width="18" height="18" rx="2" fill="none" stroke="${ICON_INK}" stroke-width="1.8"/>
+        <circle cx="9.5" cy="9.5" r="2" fill="rgba(126,180,220,.7)" stroke="${ICON_INK}" stroke-width="1.2"/>
+        <path d="M5 19 L11 13 L15 17 L18 14 L21 17" fill="none" stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M17 8 v-5 M14.5 5.5 L17 3 L19.5 5.5" fill="none" stroke="${ICON_INK}" stroke-width="1.6" stroke-linecap="round"/>`)}
       <span>Add image\u2026</span>
     </button>
     <input type="file" id="file-image" accept="image/*" hidden>
@@ -963,51 +1016,51 @@ function buildToolbar() {
       <input type="color" id="paint-color" value="${paintColor}" title="Fill color (white erases)">
     </div>
     <button class="tool active" id="btn-paint-vis" title="Show or hide the painting layer">
-      ${icon(`<path d="M3 13 q10 -11 20 0 q-10 11 -20 0 Z" fill="none" stroke="${LEAD}" stroke-width="1.8"/>
-        <circle cx="13" cy="13" r="3.4" fill="rgba(126,180,220,.75)" stroke="${LEAD}" stroke-width="1.6"/>`)}
+      ${icon(`<path d="M3 13 q10 -11 20 0 q-10 11 -20 0 Z" fill="none" stroke="${ICON_INK}" stroke-width="1.8"/>
+        <circle cx="13" cy="13" r="3.4" fill="rgba(126,180,220,.75)" stroke="${ICON_INK}" stroke-width="1.6"/>`)}
       <span>Paint layer</span>
     </button>
     <button class="tool active" id="btn-fills" title="Show or hide the automatic pastel shape tints">
       ${icon(`<path d="M13 3.2 L21.6 8.1 L21.6 17.9 L13 22.8 L4.4 17.9 L4.4 8.1 Z"
-        fill="rgba(148,190,120,.55)" stroke="${LEAD}" stroke-width="1.6" stroke-linejoin="round"/>`)}
+        fill="rgba(148,190,120,.55)" stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>`)}
       <span>Shape tints</span>
     </button>
     <button class="tool danger" id="btn-paint-clear" title="Erase all paint">
       ${icon(`<path d="M12.5 4.5 L20 12 L12 20 L4.5 12.5 Z" fill="none"
-        stroke="${LEAD}" stroke-width="1.8" stroke-dasharray="3 3" stroke-linejoin="round"/>`)}
+        stroke="${ICON_INK}" stroke-width="1.8" stroke-dasharray="3 3" stroke-linejoin="round"/>`)}
       <span>Clear paint</span>
     </button>
     <hr class="rule">
     <button class="tool danger" id="btn-delete">
-      ${icon(`<path d="M7 7 L19 19 M19 7 L7 19" stroke="${LEAD}" stroke-width="2.4" stroke-linecap="round"/>`)}
+      ${icon(`<path d="M7 7 L19 19 M19 7 L7 19" stroke="${ICON_INK}" stroke-width="2.4" stroke-linecap="round"/>`)}
       <span>Delete piece</span>
     </button>
     <button class="tool danger" id="btn-clear">
-      ${icon(`<rect x="5" y="5" width="16" height="16" rx="2" fill="none" stroke="${LEAD}" stroke-width="1.8" stroke-dasharray="3 3"/>`)}
+      ${icon(`<rect x="5" y="5" width="16" height="16" rx="2" fill="none" stroke="${ICON_INK}" stroke-width="1.8" stroke-dasharray="3 3"/>`)}
       <span>Clear all</span>
     </button>
     <hr class="rule">
     <div class="panel-label">File</div>
     <button class="tool" id="btn-export" title="Export the artwork as a PNG image">
-      ${icon(`<rect x="4" y="4" width="18" height="18" rx="2" fill="none" stroke="${LEAD}" stroke-width="1.8"/>
-        <circle cx="9.5" cy="9.5" r="2" fill="rgba(228,178,96,.7)" stroke="${LEAD}" stroke-width="1.2"/>
-        <path d="M5 19 L11 13 L15 17 L18 14 L21 17" fill="none" stroke="${LEAD}" stroke-width="1.6" stroke-linejoin="round"/>`)}
+      ${icon(`<rect x="4" y="4" width="18" height="18" rx="2" fill="none" stroke="${ICON_INK}" stroke-width="1.8"/>
+        <circle cx="9.5" cy="9.5" r="2" fill="rgba(228,178,96,.7)" stroke="${ICON_INK}" stroke-width="1.2"/>
+        <path d="M5 19 L11 13 L15 17 L18 14 L21 17" fill="none" stroke="${ICON_INK}" stroke-width="1.6" stroke-linejoin="round"/>`)}
       <span>Export PNG</span>
     </button>
     <button class="tool" id="btn-save" title="Save the whole project to a file you can load later">
-      ${icon(`<path d="M5 5 h13 l3 3 v13 h-16 Z" fill="none" stroke="${LEAD}" stroke-width="1.8" stroke-linejoin="round"/>
-        <rect x="9" y="5" width="8" height="5" fill="rgba(126,180,220,.55)" stroke="${LEAD}" stroke-width="1.4"/>
-        <rect x="8" y="14" width="10" height="7" fill="none" stroke="${LEAD}" stroke-width="1.4"/>`)}
+      ${icon(`<path d="M5 5 h13 l3 3 v13 h-16 Z" fill="none" stroke="${ICON_INK}" stroke-width="1.8" stroke-linejoin="round"/>
+        <rect x="9" y="5" width="8" height="5" fill="rgba(126,180,220,.55)" stroke="${ICON_INK}" stroke-width="1.4"/>
+        <rect x="8" y="14" width="10" height="7" fill="none" stroke="${ICON_INK}" stroke-width="1.4"/>`)}
       <span>Save project</span>
     </button>
     <button class="tool" id="btn-open" title="Load a saved project file">
-      ${icon(`<path d="M4 8 h7 l2 2 h9 v10 h-18 Z" fill="rgba(228,178,96,.55)" stroke="${LEAD}" stroke-width="1.8" stroke-linejoin="round"/>`)}
+      ${icon(`<path d="M4 8 h7 l2 2 h9 v10 h-18 Z" fill="rgba(228,178,96,.55)" stroke="${ICON_INK}" stroke-width="1.8" stroke-linejoin="round"/>`)}
       <span>Load project</span>
     </button>
     <button class="tool" id="btn-import"
       title="Add a saved project's pieces onto a new layer in THIS project">
-      ${icon(`<rect x="4" y="10" width="12" height="12" rx="1.5" fill="rgba(148,190,120,.55)" stroke="${LEAD}" stroke-width="1.6"/>
-        <rect x="10" y="4" width="12" height="12" rx="1.5" fill="none" stroke="${LEAD}" stroke-width="1.6" stroke-dasharray="3 2.5"/>`)}
+      ${icon(`<rect x="4" y="10" width="12" height="12" rx="1.5" fill="rgba(148,190,120,.55)" stroke="${ICON_INK}" stroke-width="1.6"/>
+        <rect x="10" y="4" width="12" height="12" rx="1.5" fill="none" stroke="${ICON_INK}" stroke-width="1.6" stroke-dasharray="3 2.5"/>`)}
       <span>Import as layer</span>
     </button>
     <input type="file" id="file-open" accept=".json,application/json" hidden>
@@ -1167,6 +1220,7 @@ function setTool(key) {
   document.querySelectorAll(".tool[data-tool]").forEach(b =>
     b.classList.toggle("active", b.dataset.tool === key));
   statusEl.textContent = HINTS[key] || "";
+  syncLockChips();                 // padlocks only show with the Select tool
 }
 
 /* ========================== undo / redo ================================ */
@@ -1748,17 +1802,18 @@ function render() {
   closeLayerGroup();
 
   // padlock toggles at each piece's anchor — hidden until that piece is
-  // hovered (locked pieces also stay shown while selected)
+  // hovered (locked pieces also stay shown while selected), and only there
+  // at all with the Select tool
   for (const p of stacked) {
     if (!onActiveLayer(p)) continue;       // padlocks only on the active layer
     const [lx, ly] = lockAnchor(p);
-    const shown = p.id === hoveredId || (p.locked && isSelected(p));
+    const shown = lockChipShown(p);
     const shackle = p.locked
       ? "M -2.5 -1.5 v -2 a 2.5 2.5 0 0 1 5 0 v 2"     // closed
       : "M -2.5 -1.5 v -2 a 2.5 2.5 0 0 1 5 0 v -1.2"; // right leg lifted
     html += `<g class="lock-btn${shown ? " show" : ""}" data-id="${p.id}"
         transform="translate(${lx} ${ly})" style="--lk:${p.locked ? 1 : 0.55}">
-      <circle r="9" fill="#fff" stroke="${p.locked ? AMBER : LEAD}"
+      <circle r="${LOCK_R}" fill="#fff" stroke="${p.locked ? AMBER : LEAD}"
         stroke-width="${p.locked ? 1.8 : 1}" opacity=".88"/>
       <rect x="-4" y="-1.5" width="8" height="6.5" rx="1.2"
         fill="${p.locked ? LEAD : "none"}" stroke="${LEAD}" stroke-width="1.4"/>
@@ -1799,7 +1854,7 @@ function render() {
     html += frameChrome(bboxOf(sole));
 
     // vertex handles (skipped for images and dense paths — use the frame)
-    if (sole.kind !== "image" && sole.points.length <= 24) {
+    if (sole.kind !== "image" && sole.points.length <= MAX_VERTEX_HANDLES) {
       sole.points.forEach((pt, i) => {
         const isCtrl = sole.kind === "curve" && i === 1;
         if (isCtrl) {
@@ -1927,19 +1982,24 @@ stage.addEventListener("pointerdown", evt => {
   const [x, y] = svgPoint(evt);
   const [gx, gy] = snapPt(x, y);            // grid-snapped when snapping is on
 
-  // padlock toggles win over everything, in any tool.
-  // Locking is a protection setting, not an edit — it isn't recorded in
-  // history, and lockedIds keeps it stable across undo/redo.
-  const lockHit = evt.target.closest ? evt.target.closest(".lock-btn") : null;
+  // Padlock chips belong to the Select tool, and even there they give way to
+  // everything else: a press on (or right beside) one of the selected piece's
+  // handles is for the handle, a drag that starts on a chip moves the piece,
+  // and only a plain click toggles the lock (see pointermove / pointerup).
+  const lockHit = tool === "select" && evt.target.closest
+    ? evt.target.closest(".lock-btn") : null;
   if (lockHit) {
+    const behind = handleBehindChip(x, y);
+    if (behind !== null) {
+      drag = { mode: "vertex", index: behind, moved: false };
+      stage.setPointerCapture(evt.pointerId);
+      return;
+    }
     const piece = pieceById(lockHit.dataset.id);
     if (piece) {
-      piece.locked = !piece.locked;
-      piece.locked ? lockedIds.add(piece.id) : lockedIds.delete(piece.id);
-      statusEl.textContent = piece.locked
-        ? `${piece.kind} locked — it can't be moved or transformed until unlocked`
-        : `${piece.kind} unlocked`;
-      render();
+      drag = { mode: "lock", piece, start: [x, y],
+               client: [evt.clientX, evt.clientY], dragged: false };
+      stage.setPointerCapture(evt.pointerId);
     }
     return;
   }
@@ -2070,36 +2130,115 @@ const coordEl = document.getElementById("coord");
 // which piece's padlock is revealed (hover-tracked)
 let hoveredId = null;
 
+/* Of several possible spots for a padlock, the first that keeps clear of
+   every handle — or, if none does, the one that stays clearest. */
+function clearestSpot(spots, handles) {
+  let best = spots[0], bestGap = -1;
+  for (const s of spots) {
+    const gap = Math.min(...handles.map(
+      h => Math.hypot(s[0] - h[0], s[1] - h[1])));
+    if (gap >= LOCK_CLEAR) return s;
+    if (gap > bestGap) { best = s; bestGap = gap; }
+  }
+  return best;
+}
+
 /* Where a piece's padlock sits. Closed shapes use the centroid; open pieces
    use a point ON the path so the pointer can travel from stroke to chip
-   without crossing empty space (which would hide the chip en route). */
+   without crossing empty space (which would hide the chip en route).
+   Where a piece has handles of its own on that path, the padlock keeps clear
+   of them, so it never sits on top of something you are reaching for. */
 function lockAnchor(p) {
   if (p.kind === "image") {
     const tl = p.points[0], br = p.points[2];
     return [(tl[0] + br[0]) / 2, (tl[1] + br[1]) / 2];
   }
-  if (p.kind === "curve") {            // on-curve point at t = 0.5
-    const [a, c, b] = p.points;
-    return [0.25 * a[0] + 0.5 * c[0] + 0.25 * b[0],
-            0.25 * a[1] + 0.5 * c[1] + 0.25 * b[1]];
+  if (p.kind === "label") {
+    // top-right corner of the label's box: still on the label, but clear of
+    // the text and of the square handle at the start of its baseline
+    const b = labelBox(p);
+    return [b.x + b.w, b.y];
   }
-  if (p.kind === "path") {             // middle vertex of the polyline
-    return [...p.points[Math.floor(p.points.length / 2)]];
+  if (p.kind === "curve") {
+    // a point on the curve: its middle when that is clear of the handles,
+    // otherwise a quarter of the way along. (A freshly drawn curve is
+    // straight, so its round bend handle sits exactly on its middle.)
+    const [a, c, b] = p.points;
+    const at = t => {
+      const mt = 1 - t;
+      return [mt * mt * a[0] + 2 * mt * t * c[0] + t * t * b[0],
+              mt * mt * a[1] + 2 * mt * t * c[1] + t * t * b[1]];
+    };
+    return clearestSpot([at(0.5), at(0.25), at(0.75)], p.points);
+  }
+  if (p.kind === "path") {
+    const n = p.points.length;
+    // dense strokes get no vertex handles, so their middle vertex is fine
+    if (n > MAX_VERTEX_HANDLES || n < 2) {
+      return [...p.points[Math.floor(n / 2)]];
+    }
+    // otherwise every vertex carries a handle: use the middle of a segment
+    // instead, trying the segments nearest the middle of the path first
+    const order = [...Array(n - 1).keys()].sort(
+      (i, j) => Math.abs(2 * i + 2 - n) - Math.abs(2 * j + 2 - n));
+    return clearestSpot(order.map(i => [
+      (p.points[i][0] + p.points[i + 1][0]) / 2,
+      (p.points[i][1] + p.points[i + 1][1]) / 2]), p.points);
   }
   const n = p.points.length;           // centroid (= midpoint for 2-point kinds)
   return [p.points.reduce((s, q) => s + q[0], 0) / n,
           p.points.reduce((s, q) => s + q[1], 0) / n];
 }
 
+/* A piece's padlock shows while the piece is hovered (a locked piece's also
+   stays up while it is selected) — and only with the Select tool, so a
+   padlock can never swallow a paint-fill, a slice or the start of a line. */
+function lockChipShown(p) {
+  return tool === "select" &&
+         (p.id === hoveredId || (!!p.locked && isSelected(p)));
+}
+
+/* Bring every padlock's visibility in line with lockChipShown. The second
+   argument to toggle() has to be a real boolean: given undefined it flips
+   the class instead of setting it, which is how padlocks used to turn up on
+   pieces that weren't being hovered. */
+function syncLockChips() {
+  if (!stage.querySelectorAll) return;
+  stage.querySelectorAll(".lock-btn").forEach(g => {
+    const piece = pieceById(g.dataset.id);
+    g.classList.toggle("show", !!piece && lockChipShown(piece));
+  });
+}
+
 function updateLockHover(id) {
   if (id === hoveredId) return;
   hoveredId = id;
-  stage.querySelectorAll(".lock-btn").forEach(g => {
-    const pid = +g.dataset.id;
-    const piece = pieceById(pid);
-    const pinned = piece && piece.locked && isSelected(piece);
-    g.classList.toggle("show", pid === hoveredId || pinned);
+  syncLockChips();
+}
+
+/* Locking is a protection setting, not an edit — it isn't recorded in
+   history, and lockedIds keeps it stable across undo/redo. */
+function toggleLock(piece) {
+  piece.locked = !piece.locked;
+  piece.locked ? lockedIds.add(piece.id) : lockedIds.delete(piece.id);
+  statusEl.textContent = piece.locked
+    ? `${piece.kind} locked — it can't be moved or transformed until unlocked`
+    : `${piece.kind} unlocked`;
+}
+
+/* A padlock must never take a press that was meant for a handle. If (x, y)
+   is on, or within a whisker of, one of the selected piece's vertex handles,
+   this returns that handle's index (the nearest, if several) — else null. */
+function handleBehindChip(x, y) {
+  const sole = soleSelected();
+  if (!sole || sole.locked || sole.kind === "image" ||
+      sole.points.length > MAX_VERTEX_HANDLES) return null;
+  let best = null, bestDist = HANDLE_R + 4;
+  sole.points.forEach((pt, i) => {
+    const d = Math.hypot(x - pt[0], y - pt[1]);
+    if (d <= bestDist) { best = i; bestDist = d; }
   });
+  return best;
 }
 
 function hoverIdFromEvent(evt) {
@@ -2178,6 +2317,28 @@ stage.addEventListener("pointermove", evt => {
   if (!drag) updateLockHover(hoverIdFromEvent(evt));   // reveal padlocks
   if (!drag) return;
   const [x, y] = svgPoint(evt);
+
+  if (drag.mode === "lock") {
+    // a press on a padlock stays a click until the pointer really moves...
+    if (!(evt.buttons & 1)) { drag = null; return; }   // press ended unseen
+    if (drag.dragged ||
+        Math.hypot(evt.clientX - drag.client[0],
+                   evt.clientY - drag.client[1]) < 4) return;
+    // ...and then it is a drag after all: move the piece, exactly as if the
+    // padlock had not been in the way
+    const piece = drag.piece;
+    if (!isSelected(piece)) selection = [piece];
+    const members = unlockedSelection().map(
+      p => ({ p, pts: p.points.map(q => [...q]) }));
+    if (!members.length) {                   // locked: nothing to move, and
+      drag.dragged = true;                   // no longer a click either
+      statusEl.textContent =
+        `This ${piece.kind} is locked — click its padlock to unlock`;
+      render();
+      return;
+    }
+    drag = { mode: "body", startPointer: drag.start, members, moved: false };
+  }
 
   if (drag.mode === "new") {
     const pts = drag.piece.points;
@@ -2355,6 +2516,9 @@ stage.addEventListener("pointerup", () => {
   } else if (drag.mode === "body" && drag.moved && drag.members) {
     committed = drag.members.length === 1
       ? `Move ${drag.members[0].p.kind}` : `Move ${drag.members.length} pieces`;
+  } else if (drag.mode === "lock") {
+    // pressed and released on a padlock without dragging: a click
+    if (!drag.dragged && pieces.includes(drag.piece)) toggleLock(drag.piece);
   }
 
   drag = null;
@@ -2459,6 +2623,124 @@ function pasteClipboard() {
   render();
   commit(pasted.length === 1
     ? `Paste ${pasted[0].kind}` : `Paste ${pasted.length} pieces`);
+}
+
+/* ======================= rotate 90° / mirror =========================== */
+
+/* A quarter turn normally happens about the centre of the pieces being
+   turned. With Snap to grid on there is one catch: a group an odd number of
+   squares wide and an even number tall (or the reverse) has its centre on
+   the middle of a grid line, and turning about that point would drop every
+   on-grid vertex half a square off the grid.
+
+   This returns the half-square nudge that puts such a group back on the
+   grid: down-left for a wide group, up-right for a tall one. The opposite
+   signs matter — the next turn then undoes the nudge, so two clicks are a
+   half turn exactly in place and four bring everything back where it began.
+   [0, 0] whenever no nudge is called for.
+   b: bounding box of the pieces being turned. */
+function quarterTurnNudge(b) {
+  if (!snapOn) return [0, 0];
+  const col = b.cx / gridSize, row = b.cy / gridSize;
+  const near = (v, target) => Math.abs(v - target) < 1e-6;
+  const onLine = v => near(v, Math.round(v));
+  const midway = v => near(v, Math.floor(v) + 0.5);
+  if (!(midway(col) && onLine(row)) && !(onLine(col) && midway(row))) {
+    return [0, 0];
+  }
+  const s = Math.sign((b.x1 - b.x0) - (b.y1 - b.y0));   // +1 wide, -1 tall
+  return [-s * gridSize / 2, s * gridSize / 2];
+}
+
+/* Rotate the selection a quarter turn, or mirror it, as one undoable step.
+   op: "cw" | "ccw"  quarter turn clockwise / counter-clockwise
+       "mx"          mirror on the x-axis (left <-> right)
+       "my"          mirror on the y-axis (top <-> bottom)                  */
+function transformSelection(op) {
+  if (drag) return;                          // not while a drag is in flight
+  const turning = op === "cw" || op === "ccw";
+  const verb = turning ? "rotate" : "mirror";
+  if (!selection.length) {
+    statusEl.textContent = `Nothing selected — select a piece, then ${verb} it`;
+    return;
+  }
+  const members = unlockedSelection();
+  if (!members.length) {
+    statusEl.textContent = selection.length === 1
+      ? `This ${selection[0].kind} is locked — unlock it before you ${verb} it`
+      : `The selected pieces are locked — unlock them before you ${verb} them`;
+    return;
+  }
+
+  // Turn or flip about the centre of the pieces that will actually move, so
+  // they stay put as a group and doing it again undoes it. Text labels only
+  // ride along (see below), so they get no say in where that centre is —
+  // unless labels are all there is.
+  const solid = members.filter(p => p.kind !== "label");
+  const b = bboxOfGroup(solid.length ? solid : members, 0);
+  let map, nudged = false;
+  if (turning) {
+    const [nx, ny] = solid.length ? quarterTurnNudge(b) : [0, 0];
+    nudged = nx !== 0 || ny !== 0;
+    // y runs down the screen, so (dx, dy) -> (-dy, dx) is the clockwise turn
+    map = op === "cw"
+      ? ([x, y]) => [b.cx - (y - b.cy) + nx, b.cy + (x - b.cx) + ny]
+      : ([x, y]) => [b.cx + (y - b.cy) + nx, b.cy - (x - b.cx) + ny];
+  } else {
+    map = op === "mx"
+      ? ([x, y]) => [2 * b.cx - x, y]        // left <-> right
+      : ([x, y]) => [x, 2 * b.cy - y];       // top <-> bottom
+  }
+
+  const moved = members.map(p => {
+    if (p.kind !== "label") return p.points.map(map);
+    // Label text is always drawn upright and left-to-right, so a label
+    // can't be turned or flipped itself. Carry it to wherever its middle
+    // lands instead, and it stays readable.
+    const lb = bboxOf(p, 0);
+    const mid = [(lb.x0 + lb.x1) / 2, (lb.y0 + lb.y1) / 2];
+    const [toX, toY] = map(mid);
+    return [[p.points[0][0] + (toX - mid[0]), p.points[0][1] + (toY - mid[1])]];
+  });
+
+  const unchanged = members.every((p, i) => p.points.every(
+    (q, k) => q[0] === moved[i][k][0] && q[1] === moved[i][k][1]));
+  if (unchanged) {
+    statusEl.textContent = solid.length
+      ? `Nothing to ${verb} — the selection would land exactly where it already is`
+      : `A text label always stays upright, so on its own there is nothing to ${verb} — select it with other pieces and it follows them`;
+    return;
+  }
+
+  members.forEach((p, i) => {
+    p.points = moved[i];
+    // a fresh freehand stroke keeps its raw samples for live re-smoothing;
+    // they describe the stroke the old way round now, so let them go
+    freeRaw.delete(p.id);
+  });
+  render();
+
+  const what = members.length === 1
+    ? members[0].kind : `${members.length} pieces`;
+  // kept short: the History panel clips anything much longer than this
+  commit(turning
+    ? `Rotate ${what} ${op === "cw" ? "↻" : "↺"}`
+    : `Mirror ${what} (${op === "mx" ? "X" : "Y"})`);
+
+  const skipped = selection.length - members.length;
+  const notes = [];
+  if (nudged) notes.push("nudged half a square to keep it on the grid");
+  if (skipped) {
+    notes.push(`${skipped} locked piece${skipped > 1 ? "s" : ""} left alone`);
+  }
+  statusEl.textContent = (turning
+    ? (op === "cw"
+        ? "Rotated 90° clockwise — Shift-click the button to turn counter-clockwise"
+        : "Rotated 90° counter-clockwise")
+    : (op === "mx"
+        ? "Mirrored on the x-axis — flipped left ↔ right"
+        : "Mirrored on the y-axis — flipped top ↔ bottom"))
+    + notes.map(n => " · " + n).join("");
 }
 
 /* ====================== canvas + grid settings ========================= */
